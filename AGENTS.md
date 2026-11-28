@@ -41,8 +41,8 @@ Before committing or opening a PR:
 3. Run lint, format, typecheck, and JS syntax checks: `ruff check curfewd tests`, `ruff format --check curfewd tests`, `mypy curfewd`, and `for f in curfewd/ui/web/app.js curfewd/ui/web/js/*.js; do node --check "$f"; done`
 4. Verify Debian metadata & security gates: `dpkg-parsechangelog`, Bandit (`bandit -r curfewd` — `0` Low/Medium/High findings), ShellCheck (`0` warnings), and GitHub Actions `CI`, `Security`, and `CodeQL`.
 
-## 5. Approval-First PR Processing Policy
+## 5. Software Development PR Review Policy (`curfewd` Exception)
 
-- Get explicit user approval in chat before making non-trivial code, spec, packaging, or release changes (unless the user already instructed you to make them).
-- Once the user approves the change and all local verification gates pass, process the PR end-to-end automatically: branch -> commit -> push -> open PR -> wait for `CI`, `Security`, and `CodeQL` checks (`gh pr checks --watch`) -> squash-merge (`gh pr merge --squash --delete-branch`) -> switch cleanly back to `main`.
-- Clearly state in both the PR description and chat summary whether the change is only in Git/source or already packaged/installed live. Pause instead of merging if any CI/security check fails or conflicts arise.
+- Unlike infrastructure/documentation repos (which auto-merge approved changes to `main`), `curfewd` is a versioned software engineering project and uses **human-reviewed PR merges**.
+- Get user approval in chat before non-trivial code, spec, packaging, or release changes, run all local verification gates above, open the PR, wait for `CI`, `Security`, and `CodeQL` checks to pass, and **wait for explicit user confirmation before merging into `main`**.
+- Clearly state in both the PR description and chat summary whether the change is only in Git/source or already packaged/installed live.
