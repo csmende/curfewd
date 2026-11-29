@@ -2,6 +2,8 @@
 
 This repository is developed using a **spec-driven design workflow** with **AI-assisted code generation**. Both human contributors and AI coding agents working in this codebase must follow these rules.
 
+- **User Addressing:** Refer to the user as **cs** or **Christopher**.
+
 ## 1. Spec-Driven Workflow
 
 - Before implementing any new feature, UI redesign, config change, or behavioral change, read existing specifications in [`docs/specs/`](docs/specs/) and create or update the relevant spec (`docs/specs/NNN-<slug>.md`) first.
