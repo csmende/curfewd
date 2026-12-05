@@ -758,6 +758,50 @@ class TestEnforcementRuntime(unittest.TestCase):
                 self.assertEqual(len(sess_mon.lock_screen_messages), 2)
                 self.assertFalse(notif_events[-1][1]["session_locked"])
 
+    def test_format_lock_message_includes_shutdown_hint_within_sanitize_limit(self):
+        from curfewd.engine.evaluator import EvaluationResult
+        from curfewd.engine.runtime import _format_lock_message
+        from curfewd.engine.screenlock import ScreenLockEnforcer
+
+        daily_msg = _format_lock_message(
+            EvaluationResult(
+                enforcement_state="locked_out",
+                time_left_today=0,
+                time_left_continuous=0,
+                daily_limit_today=3600,
+                should_enforce=True,
+                pause_active=False,
+                pause_expired=False,
+                hide_tray_effective=False,
+                next_allowed_at="2026-12-06T08:00:00-06:00",
+            )
+        )
+        self.assertEqual(
+            daily_msg,
+            "Daily screen time finished — available again at 08:00 · To shut down: Switch User → Power",
+        )
+        self.assertEqual(ScreenLockEnforcer._sanitize_lock_message(daily_msg), daily_msg)
+        self.assertLessEqual(len(daily_msg), 140)
+
+        curfew_msg = _format_lock_message(
+            EvaluationResult(
+                enforcement_state="locked_out",
+                time_left_today=1200,
+                time_left_continuous=0,
+                daily_limit_today=3600,
+                should_enforce=True,
+                pause_active=False,
+                pause_expired=False,
+                hide_tray_effective=False,
+                next_allowed_at=None,
+            )
+        )
+        self.assertEqual(
+            curfew_msg,
+            "Curfew hours active · To shut down: Switch User → Power",
+        )
+        self.assertEqual(ScreenLockEnforcer._sanitize_lock_message(curfew_msg), curfew_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

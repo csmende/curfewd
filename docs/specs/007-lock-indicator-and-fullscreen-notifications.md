@@ -37,7 +37,9 @@ Two usability gaps remained in `v2.0.0-rc3`:
 
 ## 3. Design & Architecture
 
-### 3.1 Lock-Screen Time-Granted Indicator
+### 3.1 Lock-Screen Time-Granted Indicator & Shutdown Hint
+- `_format_lock_message()` appends a concise shutdown hint (`To shut down: Switch User → Power`) to Cinnamon lockout away messages because `cinnamon-screensaver` intentionally omits a direct Shut Down button on the lock screen (while LightDM's greeter permits passwordless shutdown via `Switch User → Power`).
+- Ships an optional `systemd-logind` drop-in example (`extras/curfewd-powerkey.conf`, installed under `/usr/share/doc/curfewd/examples/`) for administrators who also want a short press of the physical power button to initiate a clean ACPI shutdown while locked (`HandlePowerKey=poweroff`, `PowerKeyIgnoreInhibited=yes`).
 - `ScreenLockEnforcer.update_lock_message()` verifies `is_screensaver_active() is True` first (refusing to lock an unlocked session), then invokes `invoke_backend_lock(ctx, backend, lock_message=...)` on Cinnamon (`org.cinnamon.ScreenSaver.Lock(message)` / `cinnamon-screensaver-command --lock --away-message=...`) on a deduplicated background thread (`update_lock_message_async`).
 - `EnforcementRuntime._maybe_notify_lock_screen()` triggers `LogindSessionMonitor.notify_lock_screen()` on `grant_time`, `pause_user`, and `set_today_override` when `screen_locked` is `True` and time is now available, and sets `"session_locked": True` on `ClientNotification`.
 
@@ -63,7 +65,7 @@ Two usability gaps remained in `v2.0.0-rc3`:
 
 ## 6. Verification & Acceptance Criteria
 
-- Unit tests in `tests/test_screenlock.py` (`TestLockScreenMessage`), `tests/test_runtime.py`, and `tests/test_tray_osd.py` covering lock-screen refusal when unlocked, Cinnamon D-Bus/CLI away-message updates, `grant_time`/`pause_user` lock-screen triggers, X11 fullscreen detection, `FullscreenOsdBanner`, critical/resident hints, and chime alerts.
+- Unit tests in `tests/test_screenlock.py` (`TestLockScreenMessage`), `tests/test_runtime.py`, and `tests/test_tray_osd.py` covering lock-screen shutdown-hint away-message formatting, lock-screen refusal when unlocked, Cinnamon D-Bus/CLI away-message updates, `grant_time`/`pause_user` lock-screen triggers, X11 fullscreen detection, `FullscreenOsdBanner`, critical/resident hints, and chime alerts.
 - Packaging invariants in `tests/test_packaging.py` and `tests/verify_deb.py` (gated in both `.github/workflows/ci.yml` and `.github/workflows/release.yml` before publishing) verifying:
   - `debian/install` uses directory globs covering every tracked Python module (`curfewd/**/*.py`), including `curfewd/tray/osd.py`, and every Web UI/runtime asset.
   - Every tracked `curfewd/**/*.py` module appears in `dpkg-deb -c curfewd_*.deb`, passes an AST internal-import audit on the extracted archive, and imports cleanly in isolated `/usr/bin/python3 -I` runs from `/` (never falling back to the repository working directory).

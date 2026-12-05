@@ -71,13 +71,19 @@ class UserNotFoundLookupError(LookupError):
     """Raised when a requested Linux user neither exists in passwd nor has a saved policy."""
 
 
+_LOCK_SHUTDOWN_HINT = "To shut down: Switch User → Power"
+
+
 def _format_lock_message(eval_res: EvaluationResult) -> str:
     """Build a friendly, concise away message shown on supported lock screens (e.g. Cinnamon)."""
     nxt = eval_res.next_allowed_at
     when = f" — available again at {nxt[11:16]}" if (nxt and len(nxt) >= 16) else ""
-    if eval_res.time_left_today <= 0:
-        return f"Daily screen time finished{when}"
-    return f"Curfew hours active{when}"
+    base = (
+        f"Daily screen time finished{when}"
+        if eval_res.time_left_today <= 0
+        else f"Curfew hours active{when}"
+    )
+    return f"{base} · {_LOCK_SHUTDOWN_HINT}"
 
 
 class EnforcementRuntime:
