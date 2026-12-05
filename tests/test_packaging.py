@@ -43,6 +43,10 @@ class TestDebianPackaging(unittest.TestCase):
             "usr/lib/python3/dist-packages/curfewd/tray/osd.py",
             install_map["curfewd/tray/osd.py"],
         )
+        self.assertIn(
+            "usr/share/doc/curfewd/examples/curfewd-powerkey.conf",
+            install_map.get("extras/curfewd-powerkey.conf", set()),
+        )
 
         missing: list[str] = []
         for src_rel, expected_targets in sorted(expected.items()):

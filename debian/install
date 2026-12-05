@@ -4,8 +4,9 @@ bin/curfewd usr/bin/
 bin/curfewd-tray usr/bin/
 bin/curfewd-ui usr/bin/
 
-# optional hardening & Xorg examples
+# optional hardening, power-key & Xorg examples
 extras/90-curfewd-ungrab.conf usr/share/doc/curfewd/examples/
+extras/curfewd-powerkey.conf usr/share/doc/curfewd/examples/
 extras/dconf-lock-screensaver.sh usr/share/doc/curfewd/examples/
 
 # systemd, D-Bus, Polkit, desktop launchers & AppStream metadata
