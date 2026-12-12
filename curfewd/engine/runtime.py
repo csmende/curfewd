@@ -65,6 +65,8 @@ _WAL_CHECKPOINT_INTERVAL_SEC = 600.0
 # Max kid time requests allowed within sliding window
 _MAX_REQUESTS_PER_WINDOW = 3
 _REQUEST_WINDOW_MINUTES = 10
+# Max tray telemetry age required to open a 30s lockout request prompt (fail-closed if tray is dead)
+_PROMPT_TRAY_MAX_AGE_SEC = 45.0
 
 
 class UserNotFoundLookupError(LookupError):
@@ -72,11 +74,27 @@ class UserNotFoundLookupError(LookupError):
 
 
 _LOCK_SHUTDOWN_HINT = "To shut down: Switch User → Power"
+_LOCK_UNLOCK_REQUEST_HINT = "Unlock to ask for more time"
 
 
-def _format_lock_message(eval_res: EvaluationResult) -> str:
+def _format_lock_message(
+    eval_res: EvaluationResult,
+    *,
+    pending_requests: int = 0,
+    unlock_to_request: bool = False,
+) -> str:
     """Build a friendly, concise away message shown on supported lock screens (e.g. Cinnamon)."""
+    if pending_requests > 0:
+        return f"Time request sent — waiting for parent approval · {_LOCK_SHUTDOWN_HINT}"
     nxt = eval_res.next_allowed_at
+    if unlock_to_request:
+        when = f" ({nxt[11:16]})" if (nxt and len(nxt) >= 16) else ""
+        base = (
+            f"Daily screen time finished{when}"
+            if eval_res.time_left_today <= 0
+            else f"Curfew active{when}"
+        )
+        return f"{base} · {_LOCK_UNLOCK_REQUEST_HINT} · {_LOCK_SHUTDOWN_HINT}"
     when = f" — available again at {nxt[11:16]}" if (nxt and len(nxt) >= 16) else ""
     base = (
         f"Daily screen time finished{when}"
@@ -154,8 +172,10 @@ class EnforcementRuntime:
         self._tray_idle_sec: dict[str, int] = {}
         self._tray_active_pid: dict[str, int] = {}
 
-        # Lockout countdown, root-verified lock state & batched persistence timers
+        # Lockout countdown, interactive prompt window, root-verified lock state & persistence timers
         self._countdowns: dict[str, int] = {}
+        self._prompt_deadlines: dict[str, float] = {}
+        self._prompt_cooldown_until: dict[str, float] = {}
         self._last_lock_attempt_mono: dict[str, float] = {}
         self._last_reverify_mono: dict[str, float] = {}
         self._lockout_recorded: set[str] = set()
@@ -269,9 +289,14 @@ class EnforcementRuntime:
         ):
             self._on_unlock_detected(safe)
 
-    def _clear_lockout_state(self, safe: str, clear_verified: bool = True) -> None:
+    def _clear_lockout_state(
+        self, safe: str, clear_verified: bool = True, clear_cooldown: bool = False
+    ) -> None:
         """Reset per-user lockout episode counters and optional root-verified lock cache."""
         self._countdowns.pop(safe, None)
+        self._prompt_deadlines.pop(safe, None)
+        if clear_cooldown:
+            self._prompt_cooldown_until.pop(safe, None)
         self._lockout_recorded.discard(safe)
         self._was_verified_locked.discard(safe)
         self._last_reverify_mono.pop(safe, None)
@@ -284,7 +309,7 @@ class EnforcementRuntime:
         self._active_limited_apps.pop(safe, None)
         self._active_limited_patterns.pop(safe, None)
         self._active_categories.pop(safe, None)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._last_lock_attempt_mono.pop(safe, None)
         self._pending_nonces.pop(safe, None)
         self._last_challenge_mono.pop(safe, None)
@@ -885,6 +910,12 @@ class EnforcementRuntime:
         if not any_active or logind_locked:
             return False
         now_mono = time.monotonic()
+        # Fail-closed early unlock signal: never forge tray liveness without a nonce-verified
+        # challenge reply; only clear a stale screensaver_active=True flag if tray telemetry is
+        # already fresh so an eligible unlock-to-request prompt can open promptly after root verify.
+        tray_ts = self._tray_telemetry_mono.get(safe)
+        if tray_ts is not None and (now_mono - tray_ts) <= _PROMPT_TRAY_MAX_AGE_SEC:
+            self._tray_screensaver_active[safe] = False
         all_verified_locked, _, _ = self._root_verified_lock_status(
             safe, sessions, now_mono, reverify_interval=_LOCKED_OUT_REVERIFY_INTERVAL_SEC
         )
@@ -927,6 +958,130 @@ class EnforcementRuntime:
             self._now_fn().date().isoformat(),
         )
 
+    def _can_open_lockout_prompt(self, safe: str, now_mono: float) -> bool:
+        """Return True only when all anti-bypass checks permit a bounded 30s lockout request prompt."""
+        if self._config.lockout_prompt_sec <= 0:
+            return False
+        # Require live curfewd-tray telemetry reporting unlocked (killing or spoofing tray never buys 30s)
+        tray_ts = self._tray_telemetry_mono.get(safe)
+        if tray_ts is None or (now_mono - tray_ts) > _PROMPT_TRAY_MAX_AGE_SEC:
+            return False
+        if self._tray_screensaver_active.get(safe, False):
+            return False
+        if now_mono < self._prompt_cooldown_until.get(safe, 0.0):
+            return False
+        if self._pending_request_count(safe) > 0:
+            return False
+        now_utc = self._now_fn().astimezone(timezone.utc)
+        since_utc = (now_utc - timedelta(minutes=_REQUEST_WINDOW_MINUTES)).isoformat()
+        return self._history.count_recent_requests(safe, since_utc) < _MAX_REQUESTS_PER_WINDOW
+
+    def _open_lockout_prompt(
+        self,
+        safe: str,
+        policy: UserPolicy,
+        eval_res: EvaluationResult,
+        now_mono: float,
+    ) -> None:
+        """Start the daemon-enforced lockout request prompt timer and consume cooldown immediately."""
+        prompt_sec = int(self._config.lockout_prompt_sec)
+        self._prompt_deadlines[safe] = now_mono + prompt_sec
+        self._prompt_cooldown_until[safe] = (
+            now_mono + prompt_sec + int(self._config.lockout_prompt_cooldown_sec)
+        )
+        self._countdowns[safe] = 0
+        self._emit_notification(
+            safe,
+            {
+                "kind": "lockout_prompt",
+                "seconds_left": prompt_sec,
+                "action": policy.lockout_action,
+                "reason_code": "daily_limit" if eval_res.time_left_today <= 0 else "curfew",
+                "next_allowed_at": eval_res.next_allowed_at,
+                "default_request_sec": 1800,
+                "chime": bool(self._config.warning_chime_enabled),
+            },
+        )
+
+    def _trigger_immediate_lockout(
+        self,
+        safe: str,
+        policy: UserPolicy,
+        sessions: list[dict[str, Any]],
+        lock_message: str,
+        now_mono: float,
+        date_str: str,
+        *,
+        force: bool = False,
+    ) -> bool:
+        """Invoke policy.lockout_action and record the episode transition once."""
+        last_try = self._last_lock_attempt_mono.get(safe, 0.0)
+        if not force and (now_mono - last_try) < _LOCK_RETRY_INTERVAL_SEC:
+            return False
+        self._last_lock_attempt_mono[safe] = now_mono
+        is_new_episode = safe not in self._lockout_recorded
+        if is_new_episode:
+            self._lockout_recorded.add(safe)
+            logger.warning(
+                "time expired for user %r; enforcing lockout action=%s",
+                safe,
+                policy.lockout_action,
+            )
+        else:
+            logger.debug(
+                "retrying lockout action=%s for user %r (lock not yet verified)",
+                policy.lockout_action,
+                safe,
+            )
+        uid = int(sessions[0]["uid"])
+        self._invoke_lockout_action(policy.lockout_action, safe, uid, sessions, lock_message)
+        if is_new_episode:
+            self._history.record_daily_delta(safe, date_str, lockouts=1)
+            self._history.record_event(
+                safe,
+                "lockout",
+                actor="daemon",
+                detail={"action": policy.lockout_action},
+            )
+        return True
+
+    def dismiss_lockout_prompt_and_lock(self, caller_user: str) -> bool:
+        """End an active lockout prompt and enforce the caller's lockout action immediately."""
+        safe = validate_username(caller_user)
+        in_prompt = safe in self._prompt_deadlines
+        eval_res = self._last_eval.get(safe)
+        is_locked_out = (
+            eval_res is not None and eval_res.should_enforce and eval_res.time_left_continuous <= 0
+        )
+        if not in_prompt and not is_locked_out:
+            return False
+        self._prompt_deadlines.pop(safe, None)
+        if in_prompt:
+            self._emit_notification(safe, {"kind": "lockout_prompt_closed", "reason": "lock_now"})
+        sessions = self._last_sessions.get(safe, [])
+        if not sessions or not any(s.get("active", False) for s in sessions):
+            return False
+        policy = self.get_policy(safe)
+        pending_cnt = self._pending_request_count(safe)
+        lock_msg = (
+            _format_lock_message(
+                eval_res,
+                pending_requests=pending_cnt,
+                unlock_to_request=self._config.lockout_prompt_sec > 0 and pending_cnt == 0,
+            )
+            if eval_res is not None
+            else f"Screen time finished · {_LOCK_SHUTDOWN_HINT}"
+        )
+        return self._trigger_immediate_lockout(
+            safe,
+            policy,
+            sessions,
+            lock_msg,
+            time.monotonic(),
+            self._now_fn().date().isoformat(),
+            force=True,
+        )
+
     def _enforce_session_lockout(
         self,
         safe: str,
@@ -941,11 +1096,16 @@ class EnforcementRuntime:
         date_str: str,
     ) -> None:
         if not (eval_res.should_enforce and any_active):
-            self._clear_lockout_state(safe, clear_verified=not eval_res.should_enforce)
+            self._clear_lockout_state(
+                safe,
+                clear_verified=not eval_res.should_enforce,
+                clear_cooldown=not eval_res.should_enforce,
+            )
             return
 
         if logind_locked:
             self._countdowns.pop(safe, None)
+            self._prompt_deadlines.pop(safe, None)
             self._was_verified_locked.add(safe)
             return
 
@@ -954,68 +1114,60 @@ class EnforcementRuntime:
         )
         if all_verified_locked:
             self._countdowns.pop(safe, None)
+            self._prompt_deadlines.pop(safe, None)
             self._was_verified_locked.add(safe)
             if needs_reverify:
                 self._maybe_reverify_locked_sessions(safe, reverify_sessions, now_mono)
             return
 
-        # Transition from confirmed locked -> unlocked while still locked out: skip countdown & re-record
+        # Transition from confirmed locked -> unlocked while still locked out
         if safe in self._was_verified_locked:
             self._was_verified_locked.discard(safe)
             self._lockout_recorded.discard(safe)
             self._countdowns[safe] = 0
+            if self._can_open_lockout_prompt(safe, now_mono):
+                self._open_lockout_prompt(safe, policy, eval_res, now_mono)
+                return
 
-        rem = self._countdowns.get(safe)
-        if rem is None:
-            rem = max(0, min(eval_res.time_left_continuous, self._config.final_countdown_sec))
+        # If an interactive 30s lockout request prompt is currently active, hold lock until deadline
+        prompt_deadline = self._prompt_deadlines.get(safe)
+        if prompt_deadline is not None:
+            if now_mono < prompt_deadline:
+                return
+            self._prompt_deadlines.pop(safe, None)
+            self._countdowns[safe] = 0
+            self._emit_notification(safe, {"kind": "lockout_prompt_closed", "reason": "expired"})
         else:
-            rem = max(0, rem - max(1, elapsed))
-        self._countdowns[safe] = rem
-
-        if rem > 0:
-            self._emit_notification(
-                safe,
-                {
-                    "kind": "countdown",
-                    "seconds_left": rem,
-                    "action": policy.lockout_action,
-                    "save_grace_available": eval_res.save_grace_available,
-                },
-            )
-            return
-
-        last_try = self._last_lock_attempt_mono.get(safe, 0.0)
-        if (now_mono - last_try) >= _LOCK_RETRY_INTERVAL_SEC:
-            self._last_lock_attempt_mono[safe] = now_mono
-            is_new_episode = safe not in self._lockout_recorded
-            if is_new_episode:
-                self._lockout_recorded.add(safe)
-                logger.warning(
-                    "time expired for user %r; enforcing lockout action=%s",
-                    safe,
-                    policy.lockout_action,
-                )
+            rem = self._countdowns.get(safe)
+            if rem is None:
+                rem = max(0, min(eval_res.time_left_continuous, self._config.final_countdown_sec))
             else:
-                logger.debug(
-                    "retrying lockout action=%s for user %r (lock not yet verified)",
-                    policy.lockout_action,
+                rem = max(0, rem - max(1, elapsed))
+            self._countdowns[safe] = rem
+
+            if rem > 0:
+                self._emit_notification(
                     safe,
+                    {
+                        "kind": "countdown",
+                        "seconds_left": rem,
+                        "action": policy.lockout_action,
+                        "save_grace_available": eval_res.save_grace_available,
+                    },
                 )
-            self._invoke_lockout_action(
-                policy.lockout_action,
-                safe,
-                uid,
-                sessions,
-                _format_lock_message(eval_res),
-            )
-            if is_new_episode:
-                self._history.record_daily_delta(safe, date_str, lockouts=1)
-                self._history.record_event(
-                    safe,
-                    "lockout",
-                    actor="daemon",
-                    detail={"action": policy.lockout_action},
-                )
+                return
+
+            if eval_res.time_left_continuous <= 0 and self._can_open_lockout_prompt(safe, now_mono):
+                self._open_lockout_prompt(safe, policy, eval_res, now_mono)
+                return
+
+        pending_cnt = self._pending_request_count(safe)
+        lock_msg = _format_lock_message(
+            eval_res,
+            pending_requests=pending_cnt,
+            unlock_to_request=self._config.lockout_prompt_sec > 0 and pending_cnt == 0,
+        )
+        self._trigger_immediate_lockout(safe, policy, sessions, lock_msg, now_mono, date_str)
 
     def _maybe_send_challenge(
         self, safe: str, now_mono: float, interval: float = _CHALLENGE_INTERVAL_SEC
@@ -1136,7 +1288,7 @@ class EnforcementRuntime:
         if not self._config.setup_completed:
             self._config.setup_completed = True
             self._store.save_daemon_config(self._config)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._history.record_event(
             safe,
             "policy_update",
@@ -1149,15 +1301,28 @@ class EnforcementRuntime:
         self._emit_notification(safe, {"kind": "policy_changed"})
         return status
 
+    def _update_lock_screen_if_locked(self, safe: str, message: str) -> bool:
+        """If the user's session is currently locked, update the lock-screen away message."""
+        sessions = self._last_sessions.get(safe, [])
+        _, screen_locked, *_ = self._session_flags(safe, sessions)
+        if not screen_locked:
+            return False
+        if message:
+            self._sessions.notify_lock_screen(sessions, message)
+        return True
+
     def _maybe_notify_lock_screen(
         self,
         safe: str,
         status: dict[str, Any],
         message: str,
+        *,
+        was_locked: bool = False,
     ) -> bool:
         """If the user's session is currently locked and now has time, update the lock-screen indicator."""
         sessions = self._last_sessions.get(safe, [])
-        _, screen_locked, *_ = self._session_flags(safe, sessions)
+        _, cur_locked, *_ = self._session_flags(safe, sessions)
+        screen_locked = bool(was_locked or cur_locked)
         if not screen_locked:
             return False
         has_time = int(status.get("time_left_continuous", 0) or 0) > 0 or status.get(
@@ -1174,16 +1339,19 @@ class EnforcementRuntime:
         mode: str,
         actor: str,
         note: str = "",
+        *,
+        emit_notification: bool = True,
     ) -> dict[str, Any]:
         policy = self.get_policy(safe)
         state = self.get_state(safe)
         now_local = self._now_fn()
         clean_note = str(note or "").strip()[:160]
+        was_locked = self._session_flags(safe, self._last_sessions.get(safe, []))[1]
         applied = apply_grant(
             policy, state, int(delta_seconds), str(mode), now_local, note=clean_note
         )
         self._store.save_user_state(state)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._history.record_daily_delta(safe, now_local.date().isoformat(), bonus_sec=applied)
         self._history.record_event(
             safe,
@@ -1205,18 +1373,26 @@ class EnforcementRuntime:
             if applied > 0
             else ""
         )
-        session_locked = self._maybe_notify_lock_screen(safe, status, lock_msg)
-        self._emit_notification(
-            safe,
-            {
-                "kind": "time_granted",
-                "applied_sec": applied,
-                "note": clean_note,
-                "actor": actor,
-                "session_locked": session_locked,
-            },
+        session_locked = self._maybe_notify_lock_screen(
+            safe, status, lock_msg, was_locked=was_locked
         )
-        return {"applied_sec": applied, "note": clean_note, "status": status}
+        if emit_notification:
+            self._emit_notification(
+                safe,
+                {
+                    "kind": "time_granted",
+                    "applied_sec": applied,
+                    "note": clean_note,
+                    "actor": actor,
+                    "session_locked": session_locked,
+                },
+            )
+        return {
+            "applied_sec": applied,
+            "note": clean_note,
+            "status": status,
+            "session_locked": session_locked,
+        }
 
     def pause_user(
         self,
@@ -1235,14 +1411,15 @@ class EnforcementRuntime:
             reason=str(reason or ""),
             hide_tray_while_paused=bool(hide_tray),
         )
+        was_locked = self._session_flags(safe, self._last_sessions.get(safe, []))[1]
         self._store.save_user_policy(policy)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._history.record_event(safe, "pause", actor=actor, detail=policy.pause.to_dict())
         self._emit_policy_changed(safe)
         status = self.compute_status(safe)
         self._emit_status(safe, status)
         session_locked = self._maybe_notify_lock_screen(
-            safe, status, "Screen time paused — unlock to resume"
+            safe, status, "Screen time paused — unlock to resume", was_locked=was_locked
         )
         self._emit_notification(
             safe,
@@ -1294,7 +1471,7 @@ class EnforcementRuntime:
             blocked_categories=raw.get("blocked_categories", cur.get("blocked_categories", [])),
         )
         self._store.save_user_policy(policy)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._history.record_event(
             safe,
             "homework_start" if active else "homework_end",
@@ -1330,13 +1507,14 @@ class EnforcementRuntime:
             windows=raw.get("windows"),
             reset=bool(raw.get("reset", False)),
         )
+        was_locked = self._session_flags(safe, self._last_sessions.get(safe, []))[1]
         self._store.save_user_state(state)
-        self._clear_lockout_state(safe, clear_verified=True)
+        self._clear_lockout_state(safe, clear_verified=True, clear_cooldown=True)
         self._history.record_event(safe, "today_override", actor=actor, detail=res)
         status = self.compute_status(safe)
         self._emit_status(safe, status)
         session_locked = self._maybe_notify_lock_screen(
-            safe, status, "Schedule updated — unlock to resume"
+            safe, status, "Schedule updated — unlock to resume", was_locked=was_locked
         )
         self._emit_notification(safe, {"kind": "policy_changed", "session_locked": session_locked})
         return status
@@ -1348,6 +1526,8 @@ class EnforcementRuntime:
         delta_seconds: int,
         actor: str,
         note: str = "",
+        *,
+        emit_notification: bool = True,
     ) -> dict[str, Any]:
         policy = self.get_policy(safe)
         state = self.get_state(safe)
@@ -1370,16 +1550,17 @@ class EnforcementRuntime:
         )
         status = self.compute_status(safe)
         self._emit_status(safe, status)
-        self._emit_notification(
-            safe,
-            {
-                "kind": "app_time_granted",
-                "pattern": str(pattern),
-                "label": label,
-                "applied_sec": applied,
-                "note": clean_note,
-            },
-        )
+        if emit_notification:
+            self._emit_notification(
+                safe,
+                {
+                    "kind": "app_time_granted",
+                    "pattern": str(pattern),
+                    "label": label,
+                    "applied_sec": applied,
+                    "note": clean_note,
+                },
+            )
         return {"applied_sec": applied, "status": status}
 
     def grant_category_time(
@@ -1389,6 +1570,8 @@ class EnforcementRuntime:
         delta_seconds: int,
         actor: str,
         note: str = "",
+        *,
+        emit_notification: bool = True,
     ) -> dict[str, Any]:
         policy = self.get_policy(safe)
         state = self.get_state(safe)
@@ -1404,16 +1587,17 @@ class EnforcementRuntime:
         )
         status = self.compute_status(safe)
         self._emit_status(safe, status)
-        self._emit_notification(
-            safe,
-            {
-                "kind": "app_time_granted",
-                "pattern": str(category),
-                "label": f"{category} apps",
-                "applied_sec": applied,
-                "note": clean_note,
-            },
-        )
+        if emit_notification:
+            self._emit_notification(
+                safe,
+                {
+                    "kind": "app_time_granted",
+                    "pattern": str(category),
+                    "label": f"{category} apps",
+                    "applied_sec": applied,
+                    "note": clean_note,
+                },
+            )
         return {"applied_sec": applied, "status": status}
 
     # ---------------- Ask for More Time, Save Grace & Walk-Up Code ---------------- #
@@ -1469,7 +1653,41 @@ class EnforcementRuntime:
         )
         self._history.record_event(safe, "time_request", actor=safe, detail=req)
         self._emit_time_request(safe, req)
-        return req
+
+        # If submitted during an active lockout prompt (or already locked out), enforce lock immediately
+        locked_immediately = False
+        in_prompt = safe in self._prompt_deadlines
+        eval_res = self._last_eval.get(safe)
+        is_locked_out = (
+            eval_res is not None and eval_res.should_enforce and eval_res.time_left_continuous <= 0
+        )
+        if in_prompt or is_locked_out:
+            self._prompt_deadlines.pop(safe, None)
+            if in_prompt:
+                self._emit_notification(
+                    safe, {"kind": "lockout_prompt_closed", "reason": "submitted"}
+                )
+            sessions = self._last_sessions.get(safe, [])
+            if sessions and any(s.get("active", False) for s in sessions):
+                policy = self.get_policy(safe)
+                req_dur = format_duration(int(req["requested_sec"]))
+                lock_msg = (
+                    f"Time request sent (+{req_dur}) — waiting for parent approval"
+                    f" · {_LOCK_SHUTDOWN_HINT}"
+                )
+                locked_immediately = self._trigger_immediate_lockout(
+                    safe,
+                    policy,
+                    sessions,
+                    lock_msg,
+                    time.monotonic(),
+                    self._now_fn().date().isoformat(),
+                    force=True,
+                )
+
+        resp = dict(req)
+        resp["locked_immediately"] = locked_immediately
+        return resp
 
     def resolve_time_request(
         self,
@@ -1516,20 +1734,43 @@ class EnforcementRuntime:
             raise ValueError(f"Time request #{request_id} is no longer pending")
 
         status: dict[str, Any] | None = None
+        session_locked = False
         if approve:
             if existing["kind"] == "app":
                 res = self.grant_app_time(
-                    safe, existing["target"], eff_grant, actor=actor, note=note
+                    safe,
+                    existing["target"],
+                    eff_grant,
+                    actor=actor,
+                    note=note,
+                    emit_notification=False,
                 )
                 status = res["status"]
             elif existing["kind"] == "category":
                 res = self.grant_category_time(
-                    safe, existing["target"], eff_grant, actor=actor, note=note
+                    safe,
+                    existing["target"],
+                    eff_grant,
+                    actor=actor,
+                    note=note,
+                    emit_notification=False,
                 )
                 status = res["status"]
             else:
-                res = self.grant_time(safe, eff_grant, mode="add", actor=actor, note=note)
+                res = self.grant_time(
+                    safe,
+                    eff_grant,
+                    mode="add",
+                    actor=actor,
+                    note=note,
+                    emit_notification=False,
+                )
                 status = res["status"]
+                session_locked = bool(res.get("session_locked", False))
+        else:
+            session_locked = self._update_lock_screen_if_locked(
+                safe, f"Time request declined · {_LOCK_SHUTDOWN_HINT}"
+            )
 
         self._history.record_event(
             safe,
@@ -1546,6 +1787,7 @@ class EnforcementRuntime:
                 "target_label": updated_req["target_label"],
                 "granted_sec": eff_grant,
                 "note": updated_req["note"],
+                "session_locked": session_locked,
             },
         )
         return {"request": updated_req, "status": status or self.compute_status(safe)}

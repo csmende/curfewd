@@ -447,8 +447,8 @@
       <div class="rule-row">
         <label class="card-sub" for="askDur">How much time?</label>
         <select class="text-in" id="askDur" style="width:auto">
-          <option value="900" selected>+15 minutes</option>
-          <option value="1800">+30 minutes</option>
+          <option value="900">+15 minutes</option>
+          <option value="1800" selected>+30 minutes</option>
           <option value="3600">+1 hour</option>
         </select>
       </div>
