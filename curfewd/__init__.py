@@ -1,6 +1,6 @@
 """curfewd — Modern Linux screen-time enforcement daemon and control plane."""
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 SCHEMA_VERSION = 3
 
