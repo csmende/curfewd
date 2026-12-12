@@ -122,6 +122,7 @@ jobs:
           test -f /usr/lib/python3/dist-packages/curfewd/engine/runtime.py
           test -f /usr/lib/python3/dist-packages/curfewd/tray/hud.py
           test -f /usr/lib/python3/dist-packages/curfewd/tray/osd.py
+          test -f /usr/lib/python3/dist-packages/curfewd/tray/prompt.py
           test -f /usr/lib/python3/dist-packages/curfewd/ui/bridge.py
           test -f /usr/share/curfewd/ui/index.html
           test -f /usr/share/curfewd/ui/styles.css

@@ -26,6 +26,7 @@ from curfewd.engine.screenlock import TRUSTED_BIN_PATH, select_backends
 from curfewd.parsing import format_duration
 from curfewd.tray.hud import AudioChimePlayer, CountdownHUD
 from curfewd.tray.osd import FullscreenOsdBanner, is_fullscreen_window_active
+from curfewd.tray.prompt import LockoutPromptDialog
 
 logger = logging.getLogger("curfewd.tray")
 
@@ -223,13 +224,14 @@ class SessionTelemetryProbe:
 
 
 class DesktopNotifier:
-    """Sends org.freedesktop.Notifications popups with fullscreen OSD & lock-screen hints."""
+    """Sends org.freedesktop.Notifications popups with actions, fullscreen OSD & lock-screen hints."""
 
     def __init__(
         self,
         session_bus=None,
         fullscreen_probe: Callable[[], bool] | None = None,
         osd_banner: FullscreenOsdBanner | None = None,
+        on_action: Callable[[str], None] | None = None,
     ) -> None:
         self._bus = session_bus
         self._iface: Any = None
@@ -238,6 +240,35 @@ class DesktopNotifier:
         self._osd_banner: FullscreenOsdBanner | None = (
             FullscreenOsdBanner() if osd_banner is None else osd_banner
         )
+        self._on_action = on_action
+        self._action_ids: dict[int, set[str]] = {}
+        self._action_signal_match: Any = None
+
+    def set_action_handler(self, on_action: Callable[[str], None] | None) -> None:
+        self._on_action = on_action
+
+    def _ensure_action_listener(self, bus: Any) -> None:
+        if self._action_signal_match is not None or self._on_action is None:
+            return
+        with suppress(Exception):
+            self._action_signal_match = bus.add_signal_receiver(
+                self._on_action_invoked,
+                signal_name="ActionInvoked",
+                dbus_interface="org.freedesktop.Notifications",
+                path="/org/freedesktop/Notifications",
+            )
+
+    def _on_action_invoked(self, notif_id: Any, action_key: Any) -> None:
+        try:
+            nid = int(notif_id)
+            key = str(action_key)
+        except (TypeError, ValueError):
+            return
+        allowed = self._action_ids.get(nid)
+        if not allowed or key not in allowed or self._on_action is None:
+            return
+        with suppress(Exception):
+            self._on_action(key)
 
     def send(
         self,
@@ -247,6 +278,7 @@ class DesktopNotifier:
         icon: str = "curfewd",
         session_locked: bool = False,
         accent: str = "info",
+        actions: list[tuple[str, str]] | None = None,
     ) -> None:
         fullscreen = False
         if urgency >= 1:
@@ -269,6 +301,8 @@ class DesktopNotifier:
                     follow_name_owner_changes=True,
                 )
                 self._iface = dbus.Interface(proxy, "org.freedesktop.Notifications")
+            if actions:
+                self._ensure_action_listener(self._bus)
             hint_map: dict[str, Any] = {"urgency": dbus.Byte(eff_urgency)}
             if fullscreen or session_locked:
                 hint_map["transient"] = dbus.Boolean(False)
@@ -276,6 +310,7 @@ class DesktopNotifier:
             if session_locked:
                 hint_map["resident"] = dbus.Boolean(True)
             hints = dbus.Dictionary(hint_map, signature="sv")
+            action_items = [str(item) for pair in (actions or []) for item in pair]
             timeout_ms = 10000 if eff_urgency >= 2 else 5000
             self._last_id = int(
                 self._iface.Notify(
@@ -284,11 +319,16 @@ class DesktopNotifier:
                     icon,
                     summary,
                     body,
-                    dbus.Array([], signature="s"),
+                    dbus.Array(action_items, signature="s"),
                     hints,
                     dbus.Int32(timeout_ms),
                 )
             )
+            if actions and self._last_id > 0:
+                self._action_ids[self._last_id] = {str(k) for k, _ in actions}
+                if len(self._action_ids) > 8:
+                    oldest = next(iter(self._action_ids))
+                    self._action_ids.pop(oldest, None)
         except Exception as exc:
             logger.debug("desktop notification skipped: %s", exc)
 
@@ -303,7 +343,7 @@ class DesktopNotifier:
 
 
 class TrayController:
-    """Testable controller handling daemon auto-reconnect, status updates, HUD, chimes, and challenges."""
+    """Testable controller handling daemon auto-reconnect, status updates, HUD, prompts, chimes, and challenges."""
 
     def __init__(
         self,
@@ -315,6 +355,8 @@ class TrayController:
         telemetry_probe: SessionTelemetryProbe | None = None,
         chime: AudioChimePlayer | None = None,
         hud: CountdownHUD | None = None,
+        prompt_dialog: LockoutPromptDialog | None = None,
+        on_ask_more: Callable[[], None] | None = None,
         idle_dispatch: Callable[..., Any] | None = None,
     ) -> None:
         self.username = username
@@ -325,6 +367,8 @@ class TrayController:
         self.telemetry_probe = telemetry_probe or SessionTelemetryProbe()
         self.chime = chime or AudioChimePlayer()
         self.hud = hud
+        self.prompt_dialog = prompt_dialog
+        self._on_ask_more = on_ask_more
         self._idle_dispatch = idle_dispatch
         self._probe_lock = threading.Lock()
         self._probe_in_flight = False
@@ -333,6 +377,12 @@ class TrayController:
         self.reconnect_count = 0
         self._last_unlock_hint_mono = 0.0
         self._screensaver_signal_matches: list[Any] = []
+        if hasattr(self.notifier, "set_action_handler"):
+            self.notifier.set_action_handler(self.handle_notification_action)
+
+    def handle_notification_action(self, action_key: str) -> None:
+        if action_key == "ask_more_time" and self._on_ask_more is not None:
+            self._on_ask_more()
 
     def attach(self) -> None:
         """Subscribe to daemon signals, NameOwnerChanged auto-reconnect, and screensaver unlocks."""
@@ -369,6 +419,8 @@ class TrayController:
             logger.info("curfewd daemon disconnected; waiting for reconnect")
             if self.hud:
                 self.hud.hide()
+            if self.prompt_dialog:
+                self.prompt_dialog.hide()
             if self.ui_callback:
                 self.ui_callback(None, connected=False)
             return
@@ -503,6 +555,50 @@ class TrayController:
         except CurfewError as exc:
             self.notifier.send("Save grace unavailable", str(exc), urgency=1)
 
+    def quick_request_more_time(self, seconds: int = 1800, reason: str = "") -> bool:
+        """Send a 1-click daily screen-time request from the tray menu."""
+        try:
+            res = self.client.request_more_time(
+                requested_sec=int(seconds),
+                kind="daily",
+                target_label="Daily Screen Time",
+                reason=str(reason or "").strip(),
+            )
+            if not res.get("locked_immediately"):
+                self.notifier.send(
+                    "Time request sent",
+                    f"Asked your parent for +{format_duration(int(seconds))}."
+                    " You'll be notified when they respond.",
+                    urgency=0,
+                    accent="info",
+                )
+            return True
+        except CurfewError as exc:
+            self.notifier.send("Could not send request", str(exc), urgency=1, accent="warning")
+            return False
+
+    def submit_prompt_request(self, seconds: int, reason: str = "") -> tuple[bool, str]:
+        """Submit a time request from LockoutPromptDialog (locks immediately on success)."""
+        try:
+            self.client.request_more_time(
+                requested_sec=int(seconds),
+                kind="daily",
+                target_label="Daily Screen Time",
+                reason=str(reason or "").strip(),
+            )
+            return True, ""
+        except CurfewError as exc:
+            return False, str(exc)
+
+    def lock_now_from_prompt(self) -> None:
+        """Dismiss the active 30-second lockout prompt and enforce lock immediately."""
+        lock_fn = getattr(self.client, "lock_my_session_now", None)
+        if callable(lock_fn):
+            try:
+                lock_fn()
+            except CurfewError as exc:
+                logger.debug("lock_my_session_now skipped: %s", exc)
+
     def _notify_grant(self, payload: dict[str, Any], is_app: bool = False) -> None:
         applied = int(payload.get("applied_sec", 0))
         note = str(payload.get("note") or "").strip()
@@ -563,6 +659,7 @@ class TrayController:
                 )
             )
 
+        ask_actions = [("ask_more_time", "Ask for More Time")]
         if kind == "warning":
             left = format_duration(int(payload.get("seconds_left", 0)))
             self.notifier.send(
@@ -570,6 +667,7 @@ class TrayController:
                 f"{left} remaining before curfew/lock.",
                 urgency=1,
                 accent="warning",
+                actions=ask_actions,
             )
         elif kind in ("app_warning", "category_warning"):
             label = str(payload.get("label") or payload.get("pattern") or "App")
@@ -579,6 +677,7 @@ class TrayController:
                 f"{left} left on {label} today — remember to save your progress!",
                 urgency=1,
                 accent="warning",
+                actions=ask_actions,
             )
         elif kind == "countdown":
             secs = int(payload.get("seconds_left", 0))
@@ -588,8 +687,23 @@ class TrayController:
                 f"Session will {action} in {secs} seconds. Save your work!",
                 urgency=2,
                 accent="critical",
+                actions=ask_actions,
             )
+        elif kind == "lockout_prompt":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.show(
+                    seconds_left=int(payload.get("seconds_left", 30)),
+                    reason_code=str(payload.get("reason_code") or "daily_limit"),
+                    action=str(payload.get("action") or "lock"),
+                    next_allowed_at=payload.get("next_allowed_at"),
+                    default_request_sec=int(payload.get("default_request_sec", 1800)),
+                )
+        elif kind == "lockout_prompt_closed":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
         elif kind == "time_granted":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
             self._notify_grant(payload, is_app=False)
         elif kind == "app_time_granted":
             self._notify_grant(payload, is_app=True)
@@ -603,6 +717,8 @@ class TrayController:
             )
             self.notifier.send("App closed", msg, urgency=1, accent="critical")
         elif kind == "save_grace_granted":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
             self.notifier.send(
                 "2-minute save grace active",
                 "Finish saving your work — screen will lock in 2 minutes.",
@@ -625,23 +741,32 @@ class TrayController:
                     accent="info",
                 )
         elif kind == "time_request_resolved":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
             lbl = str(payload.get("target_label") or "Screen time")
+            note = str(payload.get("note") or "").strip()
+            note_sfx = f" — {note}" if note else ""
             if payload.get("approved"):
                 dur = format_duration(int(payload.get("granted_sec", 0)))
+                unlock_note = " You may unlock your session now." if session_locked else ""
                 self.notifier.send(
                     "Time request approved",
-                    f"+{dur} granted for {lbl}!",
+                    f"+{dur} granted for {lbl}{note_sfx}!{unlock_note}",
                     urgency=1,
+                    session_locked=session_locked,
                     accent="success",
                 )
             else:
                 self.notifier.send(
                     "Time request declined",
-                    f"Your request for more {lbl} was declined.",
+                    f"Your request for more {lbl} was declined{note_sfx}.",
                     urgency=1,
+                    session_locked=session_locked,
                     accent="warning",
                 )
         elif kind == "paused":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
             unlock_note = " You may unlock your session now." if session_locked else ""
             self.notifier.send(
                 "Screen time limits paused",
@@ -658,6 +783,8 @@ class TrayController:
                 accent="warning",
             )
         elif kind == "policy_changed":
+            if self.prompt_dialog is not None:
+                self.prompt_dialog.hide()
             unlock_note = " You may unlock your session now." if session_locked else ""
             self.notifier.send(
                 "Schedule updated",
@@ -744,11 +871,13 @@ def _try_build_indicator(
         item_apps = Gtk.MenuItem(label="")
         item_apps.set_sensitive(False)
         item_open_ui = Gtk.MenuItem(label="Open My Screen Time")
+        item_quick_ask_30m = Gtk.MenuItem(label="Ask for +30 min")
         item_ask_time = Gtk.MenuItem(label="Ask for More Time...")
         item_grace = Gtk.MenuItem(label="Use 2-Min Save Grace")
         item_summary = Gtk.MenuItem(label="Show Status Notification")
 
         item_open_ui.connect("activate", lambda _w: _launch_my_screen_time(session_bus=session_bus))
+        item_quick_ask_30m.connect("activate", lambda _w: controller.quick_request_more_time(1800))
         item_ask_time.connect(
             "activate", lambda _w: _launch_my_screen_time(session_bus=session_bus, ask_time=True)
         )
@@ -782,6 +911,7 @@ def _try_build_indicator(
             item_apps,
             Gtk.SeparatorMenuItem(),
             item_open_ui,
+            item_quick_ask_30m,
             item_ask_time,
             item_grace,
             item_summary,
@@ -845,6 +975,11 @@ def _try_build_indicator(
                 item_apps.show()
             else:
                 item_apps.hide()
+
+            if state in ("unrestricted", "paused"):
+                item_quick_ask_30m.hide()
+            else:
+                item_quick_ask_30m.show()
 
             grace = status.get("save_grace") or {}
             if grace.get("available") and state in ("warning", "countdown", "locked_out"):
@@ -1025,11 +1160,22 @@ def main(argv: list[str] | None = None) -> int:
         if controller_ref:
             controller_ref[0].claim_save_grace()
 
-    hud = CountdownHUD(
-        on_save_grace=_on_save_grace,
-        on_ask_more=lambda: _launch_my_screen_time(
-            session_bus=bool(args.session_bus), ask_time=True
-        ),
+    def _on_ask_more() -> None:
+        _launch_my_screen_time(session_bus=bool(args.session_bus), ask_time=True)
+
+    def _on_prompt_submit(seconds: int, reason: str) -> tuple[bool, str]:
+        if controller_ref:
+            return controller_ref[0].submit_prompt_request(seconds, reason)
+        return False, "Tray controller unavailable"
+
+    def _on_prompt_lock_now() -> None:
+        if controller_ref:
+            controller_ref[0].lock_now_from_prompt()
+
+    hud = CountdownHUD(on_save_grace=_on_save_grace, on_ask_more=_on_ask_more)
+    prompt_dialog = LockoutPromptDialog(
+        on_submit=_on_prompt_submit,
+        on_lock_now=_on_prompt_lock_now,
     )
     controller = TrayController(
         username=username,
@@ -1037,6 +1183,8 @@ def main(argv: list[str] | None = None) -> int:
         screensaver=SessionScreensaverProbe(session_bus=session_bus),
         notifier=DesktopNotifier(session_bus=session_bus),
         hud=hud,
+        prompt_dialog=prompt_dialog,
+        on_ask_more=_on_ask_more,
         idle_dispatch=GLib.idle_add,
     )
     controller_ref.append(controller)
@@ -1057,6 +1205,8 @@ def main(argv: list[str] | None = None) -> int:
                 cleanup()
         with suppress(Exception):
             hud.hide()
+        with suppress(Exception):
+            prompt_dialog.hide()
         with suppress(Exception):
             controller.notifier.dismiss()
         if loop.is_running():

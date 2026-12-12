@@ -3,6 +3,17 @@
 All notable changes to **curfewd** are documented here.
 For historical upstream releases (`v0.5.11` and earlier), see [`debian/changelog`](debian/changelog).
 
+## [2.1.0] - 2026-12-12
+
+Actionable time requests, daemon-enforced 30-second lockout request prompt, and Cinnamon lock-screen continuity (**Spec 008**).
+
+### Added
+- **30-Second Time's-Up Request Prompt (`curfewd/tray/prompt.py`, `curfewd/engine/runtime.py`):** Native GTK3 Material 3 prompt shown when screen time expires or when a locked-out user unlocks to request more time, configured via `DaemonConfig.lockout_prompt_sec` (default `30`) and `lockout_prompt_cooldown_sec` (default `300`). Enforces four anti-bypass checks in the daemon (nonce-verified live `curfewd-tray` telemetry, zero pending requests, `< 3 requests / 10 min`, and an expired 5-minute cooldown consumed immediately on open). Submitting a request or clicking **Lock Now** (`LockMySessionNow`) immediately enforces lockout; expiry locks automatically.
+- **Actionable Warning Notifications & Quick Tray Request (`curfewd/tray/app.py`, `curfewd/ui/web/js/events.js`):** Attaches a clickable **Ask for More Time** action button (`ActionInvoked`, filtered strictly to `curfewd`-owned notification IDs) to desktop warning and countdown popups, adds a 1-click **Ask for +30 min** item to the tray menu, and defaults the `curfewd-ui` request modal to `+30 minutes`.
+
+### Fixed
+- **Cinnamon Lock-Screen Continuity (`curfewd/engine/runtime.py`, `curfewd/tray/app.py`):** Captures pre-clear lock state (`was_locked`) before `_clear_lockout_state` in `grant_time()`, `pause_user()`, and `set_today_override()` so Cinnamon lock screens reliably receive away-message updates; consolidates `resolve_time_request()` into a single `time_request_resolved` notification carrying `session_locked=True`; and updates the lock-screen away message on denial while locked.
+
 ## [2.0.0] - 2026-11-26
 
 Family ergonomics, fair enforcement, Ask for More Time + offline Parent Access Code, Homework Mode, smart app intelligence, and multi-DE hardening (**Spec 006**, **Schema v3**).

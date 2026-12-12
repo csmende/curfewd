@@ -738,6 +738,8 @@ class DaemonConfig:
         default_factory=lambda: list(DEFAULT_APP_WARNING_THRESHOLDS)
     )
     final_countdown_sec: int = 15
+    lockout_prompt_sec: int = 30
+    lockout_prompt_cooldown_sec: int = 300
     idle_pause_sec: int = 300
     warning_chime_enabled: bool = True
     countdown_hud_enabled: bool = True
@@ -769,6 +771,8 @@ class DaemonConfig:
             reverse=True,
         )
         self.final_countdown_sec = max(0, min(120, int(self.final_countdown_sec)))
+        self.lockout_prompt_sec = max(0, min(60, int(self.lockout_prompt_sec)))
+        self.lockout_prompt_cooldown_sec = max(60, min(3600, int(self.lockout_prompt_cooldown_sec)))
         self.idle_pause_sec = max(0, min(3600, int(self.idle_pause_sec)))
         self.warning_chime_enabled = bool(self.warning_chime_enabled)
         self.countdown_hud_enabled = bool(self.countdown_hud_enabled)
@@ -816,6 +820,8 @@ class DaemonConfig:
                 data.get("app_warning_thresholds_sec", DEFAULT_APP_WARNING_THRESHOLDS)
             ),
             final_countdown_sec=int(data.get("final_countdown_sec", 15)),
+            lockout_prompt_sec=int(data.get("lockout_prompt_sec", 30)),
+            lockout_prompt_cooldown_sec=int(data.get("lockout_prompt_cooldown_sec", 300)),
             idle_pause_sec=int(data.get("idle_pause_sec", 300)),
             warning_chime_enabled=bool(data.get("warning_chime_enabled", True)),
             countdown_hud_enabled=bool(data.get("countdown_hud_enabled", True)),

@@ -13,6 +13,7 @@
 | `005` | [Architectural Modularization, Async Admin RPCs & Single-Pass Enforcement Runtime](005-architecture-refactor-and-async-daemon.md) | Implemented | `v1.2.0` |
 | `006` | [Family Ergonomics, Fair Enforcement & App Intelligence](006-family-ergonomics-and-app-intelligence.md) | Implemented | `v2.0.0` |
 | `007` | [Lock-Screen Time-Granted Indicator & Fullscreen Game Notifications](007-lock-indicator-and-fullscreen-notifications.md) | Implemented (`TBD-BELLE-006`) | `v2.0.0` |
+| `008` | [Actionable Time Requests, 30-Second Lockout Request Prompt & Lock-Screen Continuity](008-actionable-time-requests.md) | Implemented | `v2.1.0` |
 
 ## Adding a New Spec
 

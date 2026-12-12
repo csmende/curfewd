@@ -935,6 +935,14 @@ class CurfewDaemonService(dbus.service.Object):
         return self._runtime.trigger_unlock_reverify(caller_user)
 
     @dbus.service.method(
+        DBUS_CLIENT_INTERFACE, in_signature="", out_signature="b", sender_keyword="sender"
+    )
+    def LockMySessionNow(self, sender: str = "") -> bool:
+        """Dismiss an active lockout prompt and enforce the caller's lockout action immediately."""
+        caller_user = self._resolve_caller(sender)
+        return self._runtime.dismiss_lockout_prompt_and_lock(caller_user)
+
+    @dbus.service.method(
         DBUS_CLIENT_INTERFACE, in_signature="s", out_signature="s", sender_keyword="sender"
     )
     def RequestMoreTime(self, request_json: str, sender: str = "") -> str:

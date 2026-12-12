@@ -1,3 +1,26 @@
+curfewd (2.1.0) unstable; urgency=medium
+
+  * Spec 008: Actionable time requests, 30-second lockout request prompt &
+    lock-screen continuity
+    - Add daemon-enforced 30-second Time's-Up Request Prompt
+      (`lockout_prompt_sec`, `lockout_prompt_cooldown_sec`) shown at expiry
+      and on unlock-to-request while locked out (strictly gated by live tray
+      telemetry, pending-request check, 3/10m rate limit, and 5m cooldown)
+    - Add native GTK3 `curfewd.tray.prompt.LockoutPromptDialog` and
+      sender-UID-bound `LockMySessionNow()` D-Bus method; submitting a request
+      during lockout immediately enforces lock with a "waiting for parent
+      approval" lock-screen message
+    - Add clickable "Ask for More Time" action buttons on desktop warning and
+      countdown notifications (`ActionInvoked`), add 1-click "Ask for +30 min"
+      in `curfewd-tray`, and default `curfewd-ui` requests to `+30 minutes`
+    - Fix `resolve_time_request()` to emit a single `time_request_resolved`
+      notification preserving `session_locked=True`, capture pre-clear lock
+      state in `grant_time`/`pause_user`/`set_today_override` so Cinnamon lock
+      screens reliably receive away-message updates, and update the away
+      message on denial while locked
+
+ -- Christopher Mende <29665166+csmende@users.noreply.github.com>  Sat, 12 Dec 2026 21:05:00 +0000
+
 curfewd (2.0.0) unstable; urgency=medium
 
   * Spec 006: Family ergonomics, fair enforcement & app intelligence (Schema v3)

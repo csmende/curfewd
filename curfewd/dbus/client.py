@@ -316,6 +316,10 @@ class CurfewClient:
         res = self._call(DBUS_CLIENT_INTERFACE, "NotifySessionUnlocked")
         return bool(res)
 
+    def lock_my_session_now(self) -> bool:
+        res = self._call(DBUS_CLIENT_INTERFACE, "LockMySessionNow")
+        return bool(res)
+
     def request_more_time(
         self,
         requested_sec: int = 900,
