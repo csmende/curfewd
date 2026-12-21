@@ -1,6 +1,6 @@
 # `curfewd` — Project Status & Context Handoff
 
-**Current Release:** `v2.0.0` (`main`, `2026-11-26`)
+**Current Release:** `v2.1.0` (`main`, `2026-12-12`)
 **Repository:** `https://github.com/csmende/curfewd` (GPLv3, `Architecture: all` Debian/Ubuntu/Linux Mint `.deb`)
 
 ---
@@ -15,6 +15,8 @@
 | [Spec 004](specs/004-rebrand-and-app-limits-schema.md) | Complete `curfewd` Rebrand, Legacy Cleanup & Schema v2 (`app_limits`) | `v1.1.0` | Shipped & Verified |
 | [Spec 005](specs/005-architecture-refactor-and-async-daemon.md) | Architectural Modularization, Async Admin RPCs & Single-Pass Enforcement Runtime | `v1.2.0` | Shipped & Verified |
 | [Spec 006](specs/006-family-ergonomics-and-app-intelligence.md) | Family Ergonomics, Fair Enforcement & App Intelligence (Schema v3) | `v2.0.0` | Shipped & Verified |
+| [Spec 007](specs/007-lock-indicator-and-fullscreen-notifications.md) | Lock-Screen Time-Granted Indicator & Fullscreen Game Notifications | `v2.0.0` | Shipped & Verified |
+| [Spec 008](specs/008-actionable-time-requests.md) | Actionable Time Requests, 30-Second Lockout Request Prompt & Lock-Screen Continuity | `v2.1.0` | Shipped & Verified |
 
 ## Design & Implementation Archive
 
@@ -31,7 +33,8 @@
 - **`v1.0.3` / `v1.0.4`** — Replaced legacy padlock tray icons with Material Design 3 Twilight Guard squircle + shield + crescent-moon status variants (signature indigo + emerald active badge dot, amber, crimson, and teal-emerald), updated AppStream metainfo, and cleaned up test fixtures/docs.
 - **`v1.1.0`** — Spec 004 full rebrand & cleanup: renamed tray icons to `curfewd-tray-{ok,warning,alert,unlimited}.svg`, deleted 11 unused legacy icons, `spec/`, `docs/TIMEKPR_GUIDE.md`, and `curfewd/migrate.py` (`migrate-timekpr`), and migrated `playtime` → schema v2 `app_limits` across modules, JSON, D-Bus, SQLite (`app_limits_sec`), CLI, and UI with automatic v1 → v2 forward-migration.
 - **`v1.2.0`** — Spec 005 architectural refactor & quality gates: extracted `EnforcementRuntime` with single-pass tick evaluation and prematched app kills, non-blocking async D-Bus RPCs (`LockUser`, `RunDoctor`, `ApplyDoctorFix`), live `SetDaemonConfig` reload, decomposed `evaluate_tick` / `run_cli` (`cli/formatters.py`) / modular Web UI (`ui/web/js/*.js`), fixed curfew warning spam / `appscan` bugs / SQLite WAL connection lifecycle, and added Ruff/Mypy CI gates.
-- **`v2.0.0`** — Spec 006 family ergonomics, fair enforcement & app intelligence (Schema v3): Ask for More Time + offline RFC 6238 TOTP Parent Access Code (with offline SVG QR) + non-cached `org.curfewd.quick_grant`, Homework Mode, 2-minute Save Grace, per-app/category advance warnings, audio chimes & 60s corner Countdown HUD, `IdleHint` pause, backward clock-jump guard, informative lock-screen away messages, 3-way multi-window schedules & Holidays, First-Run Setup Wizard, surgical live DOM updates, Top Apps passive usage insights, Flatpak/Steam/foreground matching, KDE/XFCE `doctor --fix`, Wayland-aware System Health + `TestLock`, and `curfewd-tray.service`.
+- **`v2.0.0`** — Spec 006 & Spec 007 family ergonomics, fair enforcement & app intelligence (Schema v3): Ask for More Time + offline RFC 6238 TOTP Parent Access Code (with offline SVG QR) + non-cached `org.curfewd.quick_grant`, Homework Mode, 2-minute Save Grace, per-app/category advance warnings, audio chimes & 60s corner Countdown HUD, `IdleHint` pause, backward clock-jump guard, informative lock-screen away messages (with Cinnamon shutdown hint & optional `logind` power-key drop-in), 3-way multi-window schedules & Holidays, First-Run Setup Wizard, surgical live DOM updates, Top Apps passive usage insights, Flatpak/Steam/foreground matching, KDE/XFCE `doctor --fix`, Wayland-aware System Health + `TestLock`, and `curfewd-tray.service`.
+- **`v2.1.0`** — Spec 008 actionable time requests, daemon-enforced 30-second lockout request prompt (`LockoutPromptDialog`, `LockMySessionNow()`, anti-bypass nonce/rate/cooldown guards), clickable **Ask for More Time** warning notification action + 1-click **Ask for +30 min** tray shortcut, and reliable Cinnamon lock-screen away-message continuity on grant, pause, override, and denial.
 
 ## Local Dev, Verification & Release Commands
 
