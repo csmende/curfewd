@@ -11,11 +11,11 @@
 
 ---
 
-## Key Capabilities (`v2.0.0`)
+## Key Capabilities (`v2.1.0`)
 
 - **Native Unprivileged Material Design 3 UI (`curfewd-ui`):** WebKitGTK desktop app (GTK4/WebKit 6.0 with automatic GTK3/WebKit2 4.1 fallback) over a 100% offline `curfewd://` scheme with a 60-second First-Run Setup Wizard, surgical live DOM updates, 1-click `+15m`/`+30m`/bonus-note grants, Pause/Resume, Homework Mode, 3-way multi-window schedules, Holidays, Top Apps Insights, Activity Timeline, and a passwordless **My Screen Time** kid self-view (`curfewd-ui --my-status`).
-- **Ask for More Time & Offline Parent Access Code:** Kids can request extra daily or app time right from the tray or `My Screen Time`; parents approve in-app, via a **100% offline 6-digit TOTP Parent Access Code** (scannable SVG QR code in Settings—never typing `sudo` passwords in front of kids), or via a single-use non-cached Polkit action (`org.curfewd.quick_grant`).
-- **Fair, Anti-Rage Enforcement:** Advance per-app & category warnings (`10m`/`5m`/`1m`), automatic idle pause (`logind IdleHint`), soft audio chimes & a non-focus-stealing 60s corner Countdown HUD for fullscreen games, one-time-per-day **2-Minute Save Grace**, **Homework Mode**, and informative lock-screen away messages.
+- **Actionable Time Requests, 30s Lockout Prompt & Offline Parent Access Code:** Kids can click **Ask for More Time** right on warning popups, use 1-click **Ask for +30 min** in the tray, or submit a request from the daemon-enforced **30-second lockout request prompt** (anti-bypass rate/cooldown checks, immediate lock on submit or **Lock Now**); parents approve in-app, via a **100% offline 6-digit TOTP Parent Access Code** (scannable SVG QR code in Settings—never typing `sudo` passwords in front of kids), or via a single-use non-cached Polkit action (`org.curfewd.quick_grant`).
+- **Fair, Anti-Rage Enforcement & Lock-Screen Continuity:** Advance per-app & category warnings (`10m`/`5m`/`1m`), automatic idle pause (`logind IdleHint`), soft audio chimes & a non-focus-stealing 60s corner Countdown HUD for fullscreen games, one-time-per-day **2-Minute Save Grace**, **Homework Mode**, and live Cinnamon lock-screen away-message continuity on grant, pause, override, and denial.
 - **Smart App Limits & Passive Usage Insights:** Individual per-app limits (`0m` Always Blocked up to `4h`, weekday/weekend caps, foreground-only & study-allowed flags), shared **Category Budgets** (e.g., *All Gaming: 1h*), Flatpak cgroup / Steam `SteamAppId` / process-ancestry matching, target-user app picker, and **Top Apps Used** SQLite insights with 1-click *Set Limit*.
 - **Verified Multi-DE Screen Locking & Hardening:** 3-layer lock enforcement (`systemd-logind` → DE session D-Bus/CLI across Cinnamon, XFCE, MATE, GNOME, and KDE → active verification) with staged X11 fullscreen grab release, `TestLock` verification, Wayland-aware `curfewctl doctor`, and 1-click lock-screen hardening across `dconf`, KDE Plasma Kiosk, and XFCE.
 - **Hardened Async Control Plane & Modern CLI:** Polkit-authorized `org.curfewd.Daemon1` D-Bus API, atomic schema-v3 JSON storage (lossless forward-migration from v1/v2), SQLite WAL history/insights/requests, scriptable `curfewctl --json`, and self-healing `curfewd-tray` (`curfewd-tray.service` + autostart).
@@ -27,6 +27,8 @@
 - **Spec 004 (`v1.1.0`, Implemented):** [Complete `curfewd` Rebrand, Legacy Cleanup & Schema v2 (`app_limits`)](docs/specs/004-rebrand-and-app-limits-schema.md)
 - **Spec 005 (`v1.2.0`, Implemented):** [Architectural Modularization, Async Admin RPCs & Single-Pass Enforcement Runtime](docs/specs/005-architecture-refactor-and-async-daemon.md)
 - **Spec 006 (`v2.0.0`, Implemented):** [Family Ergonomics, Fair Enforcement & App Intelligence](docs/specs/006-family-ergonomics-and-app-intelligence.md)
+- **Spec 007 (`v2.0.0`, Implemented):** [Lock-Screen Time-Granted Indicator & Fullscreen Game Notifications](docs/specs/007-lock-indicator-and-fullscreen-notifications.md)
+- **Spec 008 (`v2.1.0`, Implemented):** [Actionable Time Requests, 30-Second Lockout Request Prompt & Lock-Screen Continuity](docs/specs/008-actionable-time-requests.md)
 
 ---
 
@@ -35,13 +37,13 @@
 Download the latest `.deb` from [GitHub Releases](https://github.com/csmende/curfewd/releases):
 
 ```bash
-curl -fsSLO https://github.com/csmende/curfewd/releases/latest/download/curfewd_2.0.0_all.deb
+curl -fsSLO https://github.com/csmende/curfewd/releases/latest/download/curfewd_2.1.0_all.deb
 curl -fsSLO https://github.com/csmende/curfewd/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS
-sudo apt install -y ./curfewd_2.0.0_all.deb
+sudo apt install -y ./curfewd_2.1.0_all.deb
 ```
 
-> **Desktop UI Runtime:** `curfewd` recommends `gir1.2-webkit-6.0 | gir1.2-webkit2-4.1` so `apt install ./curfewd_2.0.0_all.deb` automatically installs WebKitGTK on desktop systems while staying lightweight on headless hosts.
+> **Desktop UI Runtime:** `curfewd` recommends `gir1.2-webkit-6.0 | gir1.2-webkit2-4.1` so `apt install ./curfewd_2.1.0_all.deb` automatically installs WebKitGTK on desktop systems while staying lightweight on headless hosts.
 >
 > **Upgrading from `curfewd 0.7.x`–`1.2.x`?** Existing schema v1/v2 JSON policies/configs and SQLite usage history (`history.db`) automatically forward-migrate to schema v3 without data loss, and configured installs skip the First-Run Setup Wizard automatically.
 
